@@ -28,6 +28,79 @@
 
 可选的 `replay_steps` 会在独立的候选副本中再次执行。候选只有在第一次门禁和独立 replay 都通过后，才会成为下一轮 parent。
 
+## 候选晋级门禁
+
+需要把某些步骤变成硬门禁时，在合同中声明 `admission`。策略分数只用于安排尝试顺序，不参与最终晋级。
+
+```json
+{
+  "admission": {
+    "require_compile": true,
+    "compile_steps": ["compile"],
+    "require_correctness": true,
+    "correctness_steps": ["correctness"],
+    "require_independent_replay": true,
+    "require_live_npu": true,
+    "require_heldout": true
+  }
+}
+```
+
+声明 `live_npu` 且 `required` 为 true 时，设备回执会自动成为硬门禁。声明 `replay_steps` 或 `heldout_tasks` 后，默认也会要求它们通过。每轮 `feedback.json` 和 `strategy.json` 都会写出 `hard_gate`，它列出编译、数值正确性、性能、真卡、独立回放和留出任务的状态。
+
+## 稳定测量
+
+`measurement` 把同一基线和候选放在相同的 warmup、重复次数和统计口径下。结果 JSON 中 metric 对应的数值会按中位数聚合，并记录样本、方差、最大值、最小值、相对离散度和成对测量的最差回归。
+
+```json
+{
+  "measurement": {"warmup": 2, "rounds": 7, "statistic": "median"},
+  "metric": {
+    "step": "benchmark",
+    "path": "latency_ms",
+    "direction": "lower",
+    "min_gain_pct": 1,
+    "max_relative_spread": 0.15
+  }
+}
+```
+
+`max_relative_spread` 同时约束 baseline 和 candidate。超过阈值的结果会被拒绝，不会被单次最好成绩掩盖。
+
+## 分组版本
+
+`group_independent_head_work` recipe 支持 `group_size` 和 `rows_threshold`。策略可以一次展开 2、4、8 head 三个候选，只在 rows 超过阈值且 head 数能整除 group size 时进入分组路径，其他情况保留原始循环作为回退。
+
+```json
+{
+  "recipe_space": [{
+    "name": "qsa-group",
+    "strategy_id": "portable:independent-head-grouping",
+    "recipe_id": "group_independent_head_work",
+    "file": "serving/model.py",
+    "variants": {"parameter": "group_size", "values": [2, 4, 8]},
+    "parameters": {"rows_threshold": 1024}
+  }]
+}
+```
+
+这会生成 `qsa-group-g2`、`qsa-group-g4` 和 `qsa-group-g8` 三个独立候选，每个候选都有自己的 patch、门禁记录和回放结果。
+
+## 留出任务集和失败卡
+
+`heldout_tasks` 是与搜索任务分开的 shape、batch 或序列长度集合。候选会在主任务门禁通过后复制到每个留出任务上重新执行，任何一个必需留出任务失败都会阻止晋级。
+
+```json
+{
+  "heldout_tasks": [
+    "/path/to/heldout-8k.json",
+    {"task": "/path/to/heldout-32k.json", "name": "long-context"}
+  ]
+}
+```
+
+失败候选会写成 `failure_cards`，包含失败门禁、动作、候选假设和可迁移的失败教训。后续构建 Bot 时，这些卡会进入策略库并保持 `blocked` 状态，policy 默认不会再次晋级它们。
+
 ## 真卡验证
 
 任务可以显式声明 `live_npu`，在本地编译和 correctness 门禁通过后，把基线和候选分别复制到独立目录，执行任务提供的真实设备命令。命令可以直接调用本机 NPU，也可以调用会等待终态的 `task-submit --device auto`。每条 live step 必须把结果 JSON 写回 `result_file`，并且包含 `executed_on_npu: true` 和与合同一致的 `hardware`。这样 host proxy、静态计数或未等待完成的 task ID 不会被当成真卡证据。
@@ -89,7 +162,7 @@
 
 候选生成器可以替换为 Codex、其他模型或确定性搜索程序，评测和 promotion 逻辑保持一致。生成器输出的候选需要通过 `source_replace`、`patch_file` 或 `recipe` 明确描述代码修改，因此每个候选都能保存为可审查的源代码快照。
 
-内置 recipe 也会先生成当前候选的源码快照，再由同一套门禁评测。当前提供 `insert_python_block` 和 `bounded_visible_width` 两个确定性 recipe，后续可以把更多历史 patch 提炼成参数化 recipe。
+内置 recipe 也会先生成当前候选的源码快照，再由同一套门禁评测。当前提供 `insert_python_block`、`bounded_visible_width` 和 `group_independent_head_work` 三个确定性 recipe，后续可以把更多历史 patch 提炼成参数化 recipe。
 
 ## 执行
 

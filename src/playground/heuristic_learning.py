@@ -100,6 +100,7 @@ def _extract_benchmark(path: Path, metadata: dict):
     project_id = benchmark.get("project") or metadata.get("project_id") or path.parent.name
     rules = []
     negatives = []
+    failure_cards = []
 
     selected_map = benchmark.get("selected", {})
     if not isinstance(selected_map, dict):
@@ -123,6 +124,9 @@ def _extract_benchmark(path: Path, metadata: dict):
             if not isinstance(result, dict):
                 continue
             status = result.get("status")
+            for failure in result.get("failure_cards", []) or []:
+                if isinstance(failure, dict) and failure.get("id"):
+                    failure_cards.append(failure)
             if status == "no_confirmed_gain":
                 no_gain_rounds.append(round_number)
             rejected = result.get("compile_rejected", []) or []
@@ -234,6 +238,7 @@ def _extract_benchmark(path: Path, metadata: dict):
         "benchmark": str(path),
         "rules": rules,
         "negatives": negatives,
+        "failure_cards": failure_cards,
         "scope_count": len(benchmark.get("scopes", {}) or {}),
     }
 
@@ -244,6 +249,7 @@ def distill(projects: list[Path]) -> dict:
     project_records = []
     all_rules = []
     all_negatives = []
+    all_failure_cards = []
     benchmark_count = 0
     for project in projects:
         source_path = project.resolve()
@@ -260,6 +266,7 @@ def distill(projects: list[Path]) -> dict:
         project_records.append(record)
         all_rules.extend(record["rules"])
         all_negatives.extend(record["negatives"])
+        all_failure_cards.extend(record.get("failure_cards", []))
         benchmark_count += 1
 
     return {
@@ -270,6 +277,7 @@ def distill(projects: list[Path]) -> dict:
         "benchmark_count": benchmark_count,
         "rules": all_rules,
         "negative_evidence": all_negatives,
+        "failure_cards": all_failure_cards,
         "sources": project_records,
         "training_note": "候选规则来自已完成实验，仍需在新的 shape 或任务上独立验证后才能提升为 verified_rule。",
     }

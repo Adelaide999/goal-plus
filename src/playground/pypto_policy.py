@@ -209,23 +209,47 @@ def _recipe_space_mutations(policy: dict[str, Any], task: dict[str, Any]) -> lis
                 card for card in strategies
                 if card_recipe_id(card) == recipe_id
             ]
+        variants = entry.get("variants")
+        if variants is None and isinstance(parameters.get("group_sizes"), list):
+            variants = {"parameter": "group_size", "values": parameters["group_sizes"]}
+        if variants is not None:
+            if not isinstance(variants, dict) or not isinstance(variants.get("values"), list) or not variants["values"]:
+                raise PyPTOPolicyFailure(f"recipe_space[{index}] variants 必须包含非空 values 数组")
+            variant_parameter = variants.get("parameter", "group_size")
+            if not isinstance(variant_parameter, str) or not variant_parameter:
+                raise PyPTOPolicyFailure(f"recipe_space[{index}] variants.parameter 无效")
+            variant_values = variants["values"]
+        else:
+            variant_parameter = None
+            variant_values = [None]
         for card in matches:
-            name = entry.get("name") or f"{recipe_id}-{index + 1:02d}"
-            if not isinstance(name, str) or not name or Path(name).name != name:
-                raise PyPTOPolicyFailure(f"recipe_space[{index}] name 无效: {name}")
-            expanded.append({
-                "name": name,
-                "strategy_id": card.get("id"),
-                "priority": entry.get("priority", 0.0),
-                "reject_on_mismatch": entry.get("reject_on_mismatch", False),
-                "hypothesis": entry.get("hypothesis") or card.get("portable_lesson", ""),
-                "action": {
-                    "type": "recipe",
-                    "recipe_id": recipe_id,
-                    "file": file_name,
-                    "parameters": parameters,
-                },
-            })
+            for variant in variant_values:
+                variant_parameters = dict(parameters)
+                variant_parameters.pop("group_sizes", None)
+                suffix = ""
+                if variant is not None:
+                    if isinstance(variant, bool) or not isinstance(variant, (int, float)) or int(variant) != variant or int(variant) <= 0:
+                        raise PyPTOPolicyFailure(f"recipe_space[{index}] variant 必须是正整数: {variant}")
+                    variant_parameters[variant_parameter] = int(variant)
+                    suffix = f"-g{int(variant)}"
+                base_name = entry.get("name") or f"{recipe_id}-{index + 1:02d}"
+                name = f"{base_name}{suffix}"
+                if not isinstance(name, str) or not name or Path(name).name != name:
+                    raise PyPTOPolicyFailure(f"recipe_space[{index}] name 无效: {name}")
+                expanded.append({
+                    "name": name,
+                    "strategy_id": card.get("id"),
+                    "priority": entry.get("priority", 0.0),
+                    "reject_on_mismatch": entry.get("reject_on_mismatch", False),
+                    "hypothesis": entry.get("hypothesis") or card.get("portable_lesson", ""),
+                    "variant": variant,
+                    "action": {
+                        "type": "recipe",
+                        "recipe_id": recipe_id,
+                        "file": file_name,
+                        "parameters": variant_parameters,
+                    },
+                })
     return expanded
 
 
@@ -244,6 +268,35 @@ def rank_mutations(
     if not isinstance(mutations, list):
         raise PyPTOPolicyFailure("任务需要 mutations 或 recipe_space，策略不会猜测任意 PyPTO API")
     ranked = []
+    expanded_mutations: list[dict[str, Any]] = []
+    for index, mutation in enumerate(mutations):
+        if not isinstance(mutation, dict):
+            raise PyPTOPolicyFailure(f"mutations[{index}] 必须是对象")
+        action = mutation.get("action")
+        parameters = action.get("parameters") if isinstance(action, dict) else None
+        variants = mutation.get("variants")
+        if variants is None and isinstance(parameters, dict) and isinstance(parameters.get("group_sizes"), list):
+            variants = {"parameter": "group_size", "values": parameters["group_sizes"]}
+        if variants is None:
+            expanded_mutations.append(mutation)
+            continue
+        if not isinstance(variants, dict) or not isinstance(variants.get("values"), list) or not variants["values"]:
+            raise PyPTOPolicyFailure(f"mutations[{index}] variants 必须包含非空 values 数组")
+        parameter_name = variants.get("parameter", "group_size")
+        for value in variants["values"]:
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or int(value) != value or int(value) <= 0:
+                raise PyPTOPolicyFailure(f"mutations[{index}] variant 必须是正整数: {value}")
+            copy = dict(mutation)
+            copy["name"] = f"{mutation.get('name', f'mutation-{index + 1:02d}')}-g{int(value)}"
+            copy_action = dict(action)
+            copy_parameters = dict(parameters or {})
+            copy_parameters.pop("group_sizes", None)
+            copy_parameters[parameter_name] = int(value)
+            copy_action["parameters"] = copy_parameters
+            copy["action"] = copy_action
+            copy["variant"] = int(value)
+            expanded_mutations.append(copy)
+    mutations = expanded_mutations
     for index, mutation in enumerate(mutations):
         if not isinstance(mutation, dict):
             raise PyPTOPolicyFailure(f"mutations[{index}] 必须是对象")

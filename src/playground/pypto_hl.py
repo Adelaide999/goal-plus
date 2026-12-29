@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import statistics
 import subprocess
 from typing import Any
 
@@ -96,6 +97,22 @@ def _metric_value(value: Any, path: str | None) -> float | None:
     if isinstance(current, bool) or not isinstance(current, (int, float)):
         return None
     return float(current)
+
+
+def _set_metric_value(value: dict[str, Any], path: str | None, metric: float) -> None:
+    """Set a dotted metric path in an aggregated result object."""
+
+    if not path:
+        return
+    parts = path.split(".")
+    current = value
+    for part in parts[:-1]:
+        child = current.get(part)
+        if not isinstance(child, dict):
+            child = {}
+            current[part] = child
+        current = child
+    current[parts[-1]] = metric
 
 
 def _sha256_files(root: Path, files: list[str]) -> dict[str, str]:
@@ -208,6 +225,97 @@ def _run_steps(
         if exit_code != 0:
             break
     return results
+
+
+def _validate_measurement(value: Any) -> dict[str, Any]:
+    if value is None:
+        return {"warmup": 0, "rounds": 1, "statistic": "median"}
+    if not isinstance(value, dict):
+        raise PyPTOHLFailure("measurement 必须是对象")
+    warmup = value.get("warmup", 0)
+    rounds = value.get("rounds", 1)
+    if isinstance(warmup, bool) or not isinstance(warmup, int) or warmup < 0:
+        raise PyPTOHLFailure("measurement.warmup 必须是非负整数")
+    if isinstance(rounds, bool) or not isinstance(rounds, int) or rounds < 1:
+        raise PyPTOHLFailure("measurement.rounds 必须是正整数")
+    statistic = value.get("statistic", "median")
+    if statistic != "median":
+        raise PyPTOHLFailure("measurement.statistic 当前只支持 median")
+    return {"warmup": warmup, "rounds": rounds, "statistic": statistic}
+
+
+def _aggregate_step_results(
+    runs: list[list[StepResult]],
+    metric_path: str | None,
+) -> list[StepResult]:
+    if not runs:
+        return []
+    by_name: dict[str, list[StepResult]] = {}
+    order: list[str] = []
+    for run in runs:
+        for step in run:
+            if step.name not in by_name:
+                order.append(step.name)
+                by_name[step.name] = []
+            by_name[step.name].append(step)
+    aggregated: list[StepResult] = []
+    for name in order:
+        samples = by_name[name]
+        last = samples[-1]
+        result = dict(last.result) if isinstance(last.result, dict) else last.result
+        numeric = [
+            value for step in samples
+            for value in [_metric_value(step.result, metric_path)]
+            if value is not None
+        ]
+        if isinstance(result, dict) and numeric:
+            median = float(statistics.median(numeric))
+            variance = float(statistics.pvariance(numeric)) if len(numeric) > 1 else 0.0
+            spread = ((max(numeric) - min(numeric)) / abs(median)) if median else (0.0 if max(numeric) == min(numeric) else float("inf"))
+            _set_metric_value(result, metric_path, median)
+            result["measurement_statistics"] = {
+                "statistic": "median",
+                "samples": numeric,
+                "sample_count": len(numeric),
+                "median": median,
+                "variance": variance,
+                "min": float(min(numeric)),
+                "max": float(max(numeric)),
+                "relative_spread": spread,
+            }
+        aggregated.append(StepResult(
+            name=last.name,
+            command=last.command,
+            exit_code=last.exit_code,
+            duration_ms=sum(step.duration_ms for step in samples),
+            result=result,
+            stdout_path=last.stdout_path,
+            stderr_path=last.stderr_path,
+        ))
+    return aggregated
+
+
+def _run_steps_stable(
+    workspace: Path,
+    steps: list[dict[str, Any]],
+    output_dir: Path,
+    environment: dict[str, str],
+    measurement: dict[str, Any] | None,
+    metric_path: str | None,
+) -> list[StepResult]:
+    config = _validate_measurement(measurement)
+    if config["warmup"] == 0 and config["rounds"] == 1:
+        return _run_steps(workspace, steps, output_dir, environment)
+    measured: list[list[StepResult]] = []
+    total = config["warmup"] + config["rounds"]
+    for index in range(total):
+        run_dir = output_dir / (f"warmup-{index:02d}" if index < config["warmup"] else f"run-{index - config['warmup']:02d}")
+        run_results = _run_steps(workspace, steps, run_dir, environment)
+        if any(step.exit_code != 0 for step in run_results):
+            return run_results
+        if index >= config["warmup"]:
+            measured.append(run_results)
+    return _aggregate_step_results(measured, metric_path)
 
 
 def _apply_action(candidate_root: Path, action: dict[str, Any], patch_base: Path, allowed_files: list[str]) -> list[str]:
@@ -332,6 +440,13 @@ def _step_status(step: StepResult) -> str:
     return "passed"
 
 
+def _measurement_statistics(step: StepResult | None) -> dict[str, Any] | None:
+    if step is None or not isinstance(step.result, dict):
+        return None
+    value = step.result.get("measurement_statistics")
+    return value if isinstance(value, dict) else None
+
+
 def _evaluate_gate(
     baseline_steps: list[StepResult],
     candidate_steps: list[StepResult],
@@ -367,6 +482,36 @@ def _evaluate_gate(
             minimum = float(metric.get("min_gain_pct", 0))
             if gain_pct < minimum:
                 failures.append(f"performance:{gain_pct:.4f}%<{minimum:.4f}%")
+    baseline_statistics = _measurement_statistics(baseline_step)
+    candidate_statistics = _measurement_statistics(candidate_step)
+    max_spread = metric.get("max_relative_spread")
+    if max_spread is not None:
+        try:
+            max_spread = float(max_spread)
+        except (TypeError, ValueError) as exc:
+            raise PyPTOHLFailure("metric.max_relative_spread 必须是数字") from exc
+        if max_spread < 0:
+            raise PyPTOHLFailure("metric.max_relative_spread 不能小于 0")
+        for label, statistics_value in (("baseline", baseline_statistics), ("candidate", candidate_statistics)):
+            spread = statistics_value.get("relative_spread") if statistics_value else None
+            if spread is None:
+                failures.append(f"stability:{label}:missing_statistics")
+            elif spread > max_spread:
+                failures.append(f"stability:{label}:{spread:.6f}>{max_spread:.6f}")
+    worst_regression_pct = None
+    if baseline_statistics and candidate_statistics:
+        baseline_samples = baseline_statistics.get("samples")
+        candidate_samples = candidate_statistics.get("samples")
+        if isinstance(baseline_samples, list) and isinstance(candidate_samples, list) and baseline_samples and candidate_samples:
+            paired = zip(baseline_samples, candidate_samples)
+            regressions = []
+            for baseline_sample, candidate_sample in paired:
+                if not isinstance(baseline_sample, (int, float)) or not isinstance(candidate_sample, (int, float)) or baseline_sample == 0:
+                    continue
+                regression = ((candidate_sample - baseline_sample) / abs(baseline_sample) * 100) if direction == "lower" else ((baseline_sample - candidate_sample) / abs(baseline_sample) * 100)
+                regressions.append(float(regression))
+            if regressions:
+                worst_regression_pct = round(max(regressions), 4)
     return {
         "passed": not failures,
         "failures": list(dict.fromkeys(failures)),
@@ -376,6 +521,9 @@ def _evaluate_gate(
         "metric_step": metric_step_name,
         "metric_path": metric_path,
         "direction": direction,
+        "baseline_statistics": baseline_statistics,
+        "candidate_statistics": candidate_statistics,
+        "worst_regression_pct": worst_regression_pct,
     }
 
 
@@ -429,6 +577,7 @@ def _validate_live_npu_config(value: Any) -> dict[str, Any] | None:
         "baseline_steps": baseline_steps,
         "candidate_steps": candidate_steps,
         "metric": metric,
+        "measurement": _validate_measurement(value.get("measurement")),
         "environment": {str(key): str(item) for key, item in environment.items()},
         "receipt_steps": receipt_steps,
     }
@@ -546,6 +695,229 @@ def _candidate_name(candidate: dict[str, Any], index: int) -> str:
     return name
 
 
+def _validate_admission(value: Any, *, has_replay: bool, has_live_npu: bool, has_heldout: bool) -> dict[str, Any]:
+    if value is None:
+        value = {}
+    if not isinstance(value, dict):
+        raise PyPTOHLFailure("admission 必须是对象")
+
+    def names(key: str) -> list[str]:
+        result = value.get(key, [])
+        if not isinstance(result, list) or not all(isinstance(item, str) and item for item in result):
+            raise PyPTOHLFailure(f"admission.{key} 必须是字符串数组")
+        return result
+
+    if value.get("require_independent_replay", False) and not has_replay:
+        raise PyPTOHLFailure("admission.require_independent_replay 需要 replay_steps")
+    if value.get("require_heldout", False) and not has_heldout:
+        raise PyPTOHLFailure("admission.require_heldout 需要 heldout_tasks")
+
+    return {
+        "require_compile": bool(value.get("require_compile", False)),
+        "compile_steps": names("compile_steps"),
+        "require_correctness": bool(value.get("require_correctness", False)),
+        "correctness_steps": names("correctness_steps"),
+        "require_independent_replay": bool(value.get("require_independent_replay", has_replay)),
+        "require_live_npu": bool(value.get("require_live_npu", has_live_npu)),
+        "require_heldout": bool(value.get("require_heldout", has_heldout)),
+        "require_changed_files": bool(value.get("require_changed_files", True)),
+    }
+
+
+def _admission_gate(
+    candidate_steps: list[StepResult],
+    base_gate: dict[str, Any],
+    changed_files: list[str],
+    admission: dict[str, Any],
+    *,
+    live_record: dict[str, Any] | None = None,
+    replay_gate: dict[str, Any] | None = None,
+    heldout_records: list[dict[str, Any]] | None = None,
+    include_replay: bool = True,
+) -> dict[str, Any]:
+    names = {step.name for step in candidate_steps}
+    compile_steps = admission["compile_steps"] or sorted(name for name in names if "compile" in name.lower())
+    correctness_steps = admission["correctness_steps"] or sorted(
+        name for name in names if "correct" in name.lower() or "golden" in name.lower()
+    )
+
+    def steps_pass(required: bool, required_names: list[str], label: str) -> tuple[bool, list[str]]:
+        if not required:
+            return True, []
+        if not required_names:
+            return False, [f"{label}:missing_step"]
+        failures = [name for name in required_names if name not in names]
+        failures.extend(step.name for step in candidate_steps if step.name in required_names and _step_status(step) != "passed")
+        return not failures, failures
+
+    compile_passed, compile_failures = steps_pass(admission["require_compile"], compile_steps, "compile")
+    correctness_passed, correctness_failures = steps_pass(admission["require_correctness"], correctness_steps, "correctness")
+    live_passed = True
+    live_failures: list[str] = []
+    if admission["require_live_npu"]:
+        live_gate = live_record.get("gate") if isinstance(live_record, dict) else None
+        live_passed = isinstance(live_gate, dict) and live_gate.get("passed") is True
+        if not live_passed:
+            live_failures = list(live_gate.get("failures", ["live_npu:missing_gate"])) if isinstance(live_gate, dict) else ["live_npu:missing_gate"]
+    replay_passed = True
+    replay_failures: list[str] = []
+    if admission["require_independent_replay"] and include_replay:
+        replay_passed = isinstance(replay_gate, dict) and replay_gate.get("passed") is True
+        if not replay_passed:
+            replay_failures = list(replay_gate.get("failures", ["independent_replay:missing_gate"])) if isinstance(replay_gate, dict) else ["independent_replay:missing_gate"]
+    heldout_passed = True
+    heldout_failures: list[str] = []
+    if admission["require_heldout"]:
+        heldout_records = heldout_records or []
+        heldout_passed = bool(heldout_records) and all(item.get("gate", {}).get("passed") is True for item in heldout_records)
+        if not heldout_passed:
+            heldout_failures = [
+                f"heldout:{item.get('name', 'unknown')}"
+                for item in heldout_records
+                if not item.get("gate", {}).get("passed")
+            ] or ["heldout:missing_task"]
+    changed_passed = bool(changed_files) if admission["require_changed_files"] else True
+    failures = [
+        *compile_failures,
+        *correctness_failures,
+        *live_failures,
+        *replay_failures,
+        *heldout_failures,
+        *([] if changed_passed else ["source:unchanged"]),
+        *([] if base_gate.get("passed") else [f"performance:{item}" for item in base_gate.get("failures", [])]),
+    ]
+    return {
+        "passed": not failures,
+        "failures": list(dict.fromkeys(failures)),
+        "source_compile": compile_passed,
+        "numeric_correctness": correctness_passed,
+        "performance": bool(base_gate.get("passed")),
+        "live_npu": live_passed,
+        "independent_replay": replay_passed,
+        "heldout": heldout_passed,
+        "changed_files": changed_passed,
+        "required": {
+            "compile": admission["require_compile"],
+            "correctness": admission["require_correctness"],
+            "live_npu": admission["require_live_npu"],
+            "independent_replay": admission["require_independent_replay"],
+            "heldout": admission["require_heldout"],
+        },
+    }
+
+
+def _load_heldout_specs(spec: dict[str, Any], spec_base: Path) -> list[dict[str, Any]]:
+    raw_tasks = spec.get("heldout_tasks", [])
+    if not isinstance(raw_tasks, list):
+        raise PyPTOHLFailure("heldout_tasks 必须是数组")
+    tasks: list[dict[str, Any]] = []
+    for index, raw in enumerate(raw_tasks):
+        if isinstance(raw, str):
+            path = _resolve_path(spec_base, raw, must_exist=True)
+            task = _read_json(path)
+            task["_path"] = str(path)
+        elif isinstance(raw, dict):
+            if isinstance(raw.get("task"), str):
+                path = _resolve_path(spec_base, raw["task"], must_exist=True)
+                task = _read_json(path)
+                task.update({key: value for key, value in raw.items() if key != "task"})
+                task["_path"] = str(path)
+            else:
+                task = dict(raw)
+        else:
+            raise PyPTOHLFailure(f"heldout_tasks[{index}] 必须是路径或对象")
+        task.setdefault("name", f"heldout-{index + 1:02d}")
+        if not isinstance(task.get("name"), str) or not task["name"] or Path(task["name"]).name != task["name"]:
+            raise PyPTOHLFailure(f"heldout_tasks[{index}] name 无效")
+        tasks.append(task)
+    return tasks
+
+
+def _run_heldout_suite(
+    tasks: list[dict[str, Any]],
+    candidate: dict[str, Any],
+    output_dir: Path,
+    spec_base: Path,
+    default_measurement: dict[str, Any],
+) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for task in tasks:
+        name = task["name"]
+        try:
+            source_root = _resolve_path(spec_base, task.get("source_root", ""), must_exist=True)
+            allowed_files = task.get("allowed_files") or []
+            if not isinstance(allowed_files, list) or not allowed_files:
+                raise PyPTOHLFailure("held-out allowed_files 不能为空")
+            baseline_spec = task.get("baseline", {})
+            candidate_steps_spec = task.get("candidate_steps", baseline_spec.get("steps", []))
+            metric = task.get("metric")
+            if not isinstance(metric, dict) or not metric.get("path"):
+                raise PyPTOHLFailure("held-out metric.path 是必填项")
+            task_dir = output_dir / name
+            baseline_root = task_dir / "baseline"
+            candidate_root = task_dir / "candidate"
+            _copy_workspace(source_root, baseline_root)
+            _copy_workspace(source_root, candidate_root)
+            measurement = _validate_measurement(task.get("measurement", default_measurement))
+            baseline_steps = _run_steps_stable(
+                baseline_root, baseline_spec.get("steps", []), task_dir / "baseline-steps",
+                {"PYPTO_HL_ROLE": "heldout-baseline", "PYPTO_HL_HELDOUT": name}, measurement, metric.get("path"),
+            )
+            baseline_gate = _evaluate_gate(baseline_steps, baseline_steps, metric, enforce_performance=False)
+            if not baseline_gate["passed"]:
+                records.append({"name": name, "gate": {"passed": False, "failures": ["baseline"]}, "baseline_gate": baseline_gate})
+                continue
+            action = candidate.get("action") or {}
+            changed_files = _apply_action(candidate_root, action, spec_base, allowed_files)
+            candidate_steps = _run_steps_stable(
+                candidate_root, candidate_steps_spec, task_dir / "candidate-steps",
+                {"PYPTO_HL_ROLE": "heldout-candidate", "PYPTO_HL_HELDOUT": name}, measurement, metric.get("path"),
+            )
+            gate = _evaluate_gate(baseline_steps, candidate_steps, metric)
+            records.append({
+                "name": name,
+                "changed_files": changed_files,
+                "baseline_gate": baseline_gate,
+                "gate": gate,
+                "steps": _serialize_steps(candidate_steps),
+            })
+        except (PyPTOHLFailure, OSError, ValueError) as exc:
+            records.append({"name": name, "gate": {"passed": False, "failures": [f"error:{exc}"]}})
+    return records
+
+
+def _failure_cards(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    cards = []
+    for candidate in candidates:
+        gate = candidate.get("gate") if isinstance(candidate.get("gate"), dict) else {}
+        hard_gate = candidate.get("hard_gate") if isinstance(candidate.get("hard_gate"), dict) else {}
+        if gate.get("passed") and hard_gate.get("passed", True):
+            continue
+        failures = list(dict.fromkeys([
+            *gate.get("failures", []),
+            *hard_gate.get("failures", []),
+            *[
+                f"heldout:{item.get('name', 'unknown')}:{failure}"
+                for item in candidate.get("heldout", []) or []
+                for failure in item.get("gate", {}).get("failures", [])
+            ],
+        ]))
+        cards.append({
+            "id": f"failure:{candidate.get('name', 'unknown')}",
+            "kind": "failure_card",
+            "status": "blocked",
+            "candidate": candidate.get("name"),
+            "strategy_id": candidate.get("strategy_id"),
+            "hypothesis": candidate.get("hypothesis"),
+            "failure_modes": failures,
+            "gate": gate,
+            "hard_gate": hard_gate,
+            "action": candidate.get("action"),
+            "lesson": "该候选在当前任务至少一个硬门禁失败，后续只可作为带条件的负面经验，不能直接晋级。",
+        })
+    return cards
+
+
 def run_search(spec: dict[str, Any], output: Path, *, spec_base: Path | None = None) -> dict[str, Any]:
     """Run one or more isolated PyPTO tuning iterations."""
 
@@ -579,7 +951,15 @@ def run_search(spec: dict[str, Any], output: Path, *, spec_base: Path | None = N
     metric = spec.get("metric")
     if not isinstance(metric, dict) or not metric.get("path"):
         raise PyPTOHLFailure("metric.path 是必填项")
+    measurement = _validate_measurement(spec.get("measurement"))
     live_npu = _validate_live_npu_config(spec.get("live_npu"))
+    heldout_tasks = _load_heldout_specs(spec, spec_base)
+    admission = _validate_admission(
+        spec.get("admission"),
+        has_replay=bool(spec.get("replay_steps")),
+        has_live_npu=bool(live_npu and live_npu.get("required")),
+        has_heldout=bool(heldout_tasks),
+    )
     iterations = int(spec.get("iterations", 1))
     if iterations < 1:
         raise PyPTOHLFailure("iterations 必须大于 0")
@@ -609,11 +989,13 @@ def run_search(spec: dict[str, Any], output: Path, *, spec_base: Path | None = N
         _write_json(parent_manifest_path, parent_manifest)
         baseline_root = iteration_dir / "baseline"
         _copy_workspace(parent_root, baseline_root)
-        baseline_steps = _run_steps(
+        baseline_steps = _run_steps_stable(
             baseline_root,
             baseline_steps_spec,
             iteration_dir / "baseline-steps",
             {**base_environment, "PYPTO_HL_ROLE": "baseline", "PYPTO_HL_ITERATION": str(iteration)},
+            measurement,
+            metric.get("path"),
         )
         baseline_gate = _evaluate_gate(baseline_steps, baseline_steps, metric, enforce_performance=False)
         if not baseline_gate["passed"]:
@@ -654,11 +1036,13 @@ def run_search(spec: dict[str, Any], output: Path, *, spec_base: Path | None = N
             if not isinstance(action, dict):
                 raise PyPTOHLFailure(f"候选 {name} 的 action 必须是对象")
             changed_files = _apply_action(candidate_root, action, spec_base, allowed_files)
-            candidate_steps = _run_steps(
+            candidate_steps = _run_steps_stable(
                 candidate_root,
                 spec.get("candidate_steps", baseline_steps_spec),
                 iteration_dir / "candidate-steps" / name,
                 {**base_environment, "PYPTO_HL_ROLE": "candidate", "PYPTO_HL_CANDIDATE": name, "PYPTO_HL_ITERATION": str(iteration)},
+                measurement,
+                metric.get("path"),
             )
             gate = _evaluate_gate(baseline_steps, candidate_steps, metric)
             diff = _diff_files(baseline_root, candidate_root, changed_files or allowed_files)
@@ -674,12 +1058,20 @@ def run_search(spec: dict[str, Any], output: Path, *, spec_base: Path | None = N
                 "source_hashes_before": initial_hashes if iteration == 1 else _sha256_files(parent_root, allowed_files),
                 "source_hashes_after": _sha256_files(candidate_root, allowed_files),
             }
+            heldout_records = _run_heldout_suite(
+                heldout_tasks,
+                candidate,
+                iteration_dir / "heldout" / name,
+                spec_base,
+                measurement,
+            ) if gate["passed"] and heldout_tasks else []
+            record["heldout"] = heldout_records
             if gate["passed"] and live_npu:
                 live_root = iteration_dir / "live-npu"
                 if live_baseline_steps is None:
                     live_baseline_root = live_root / "baseline-source"
                     _copy_workspace(baseline_root, live_baseline_root)
-                    live_baseline_steps = _run_steps(
+                    live_baseline_steps = _run_steps_stable(
                         live_baseline_root,
                         live_npu["baseline_steps"],
                         live_root / "baseline-steps",
@@ -692,6 +1084,8 @@ def run_search(spec: dict[str, Any], output: Path, *, spec_base: Path | None = N
                             run_dir=live_root,
                             iteration=iteration,
                         ),
+                        live_npu["measurement"],
+                        live_npu["metric"].get("path"),
                     )
                     live_baseline_gate = _evaluate_gate(
                         live_baseline_steps,
@@ -712,7 +1106,7 @@ def run_search(spec: dict[str, Any], output: Path, *, spec_base: Path | None = N
                 if live_baseline_gate and live_baseline_gate["passed"]:
                     live_candidate_root = live_root / "candidate-source" / name
                     _copy_workspace(candidate_root, live_candidate_root)
-                    live_candidate_steps = _run_steps(
+                    live_candidate_steps = _run_steps_stable(
                         live_candidate_root,
                         live_npu["candidate_steps"],
                         live_root / "candidate-steps" / name,
@@ -725,6 +1119,8 @@ def run_search(spec: dict[str, Any], output: Path, *, spec_base: Path | None = N
                             run_dir=live_root,
                             iteration=iteration,
                         ),
+                        live_npu["measurement"],
+                        live_npu["metric"].get("path"),
                     )
                     live_gate = _evaluate_gate(
                         live_baseline_steps,
@@ -746,12 +1142,17 @@ def run_search(spec: dict[str, Any], output: Path, *, spec_base: Path | None = N
                 record["live_npu"] = live_record
                 if not live_gate["passed"] and live_npu["required"]:
                     live_failure = True
+            record["hard_gate"] = _admission_gate(
+                candidate_steps,
+                gate,
+                changed_files,
+                admission,
+                live_record=record.get("live_npu"),
+                heldout_records=heldout_records,
+                include_replay=False,
+            )
             candidate_records.append(record)
-            if gate["passed"] and (
-                not live_npu
-                or not live_npu["required"]
-                or record["live_npu"]["gate"]["passed"]
-            ):
+            if record["hard_gate"]["passed"]:
                 ranking_gate = record["live_npu"]["gate"] if live_npu and live_npu["required"] else gate
                 ranking_metric = live_npu["metric"] if live_npu and live_npu["required"] else metric
                 value = ranking_gate["candidate_value"]
@@ -769,11 +1170,13 @@ def run_search(spec: dict[str, Any], output: Path, *, spec_base: Path | None = N
                 if replay_steps_spec:
                     replay_root = iteration_dir / "replay" / candidate_name
                     _copy_workspace(candidate_root, replay_root)
-                    replay_steps = _run_steps(
+                    replay_steps = _run_steps_stable(
                         replay_root,
                         replay_steps_spec,
                         iteration_dir / "replay-steps" / candidate_name,
                         {**base_environment, "PYPTO_HL_ROLE": "independent_replay", "PYPTO_HL_CANDIDATE": candidate_name, "PYPTO_HL_ITERATION": str(iteration)},
+                        measurement,
+                        metric.get("path"),
                     )
                     replay_gate = _evaluate_gate(baseline_steps, replay_steps, metric)
                     replay_record = {
@@ -783,7 +1186,28 @@ def run_search(spec: dict[str, Any], output: Path, *, spec_base: Path | None = N
                     }
                     replay_records.append(replay_record)
                     candidate_record["independent_replay"] = replay_record
+                    candidate_record["hard_gate"] = _admission_gate(
+                        candidate_record.get("steps", []) and [
+                            StepResult(
+                                name=item["name"],
+                                command=item["command"],
+                                exit_code=item["exit_code"],
+                                duration_ms=item["duration_ms"],
+                                result=item.get("result"),
+                                stdout_path=item["stdout_path"],
+                                stderr_path=item["stderr_path"],
+                            ) for item in candidate_record["steps"]
+                        ] or [],
+                        candidate_record["gate"],
+                        candidate_record.get("changed_files", []),
+                        admission,
+                        live_record=candidate_record.get("live_npu"),
+                        replay_gate=replay_gate,
+                        heldout_records=candidate_record.get("heldout", []),
+                    )
                     if not replay_gate["passed"]:
+                        continue
+                    if not candidate_record["hard_gate"]["passed"]:
                         continue
                 selected = candidate_name
                 selected_record = candidate_record
@@ -802,6 +1226,7 @@ def run_search(spec: dict[str, Any], output: Path, *, spec_base: Path | None = N
             "candidates": candidate_records,
             "replays": replay_records,
             "selected": selected,
+            "failure_cards": _failure_cards(candidate_records),
         }
         feedback_path = iteration_dir / "feedback.json"
         _write_json(feedback_path, feedback)
@@ -817,6 +1242,7 @@ def run_search(spec: dict[str, Any], output: Path, *, spec_base: Path | None = N
             "selected": selected,
             "selected_patch": selected_record["patch"] if selected else None,
             "independent_replay": replay_records,
+            "failure_cards": feedback["failure_cards"],
             "feedback": str(feedback_path),
             "selected_source": str(next_parent_root) if next_parent_root else None,
             "status": "selected" if selected else (
@@ -844,6 +1270,9 @@ def run_search(spec: dict[str, Any], output: Path, *, spec_base: Path | None = N
         "initial_parent_id": initial_parent_id,
         "allowed_files": allowed_files,
         "metric": metric,
+        "measurement": measurement,
+        "admission": admission,
+        "heldout_tasks": [task.get("name") for task in heldout_tasks],
         "memory": str(memory_path) if memory_path else None,
         "iterations_requested": iterations,
         "iterations_completed": len(rounds),
@@ -861,7 +1290,9 @@ def run_search(spec: dict[str, Any], output: Path, *, spec_base: Path | None = N
     }
     selected_action = None
     selected_evidence = []
+    failure_cards = []
     for round_record in rounds:
+        failure_cards.extend(round_record.get("failure_cards", []))
         if round_record.get("selected"):
             selected_evidence.append({
                 "iteration": round_record["iteration"],
@@ -888,15 +1319,20 @@ def run_search(spec: dict[str, Any], output: Path, *, spec_base: Path | None = N
             "replay_steps": spec.get("replay_steps", []),
             "live_npu": live_npu,
             "metric": metric,
+            "measurement": measurement,
+            "admission": admission,
+            "heldout_tasks": [task.get("name") for task in heldout_tasks],
         },
         "adapter": strategy.get("adapter", {}),
         "evidence": selected_evidence,
+        "failure_cards": failure_cards,
         "source_specific": {
             "source_root": str(source_root),
             "source_revision": expected_revision,
             "allowed_files": allowed_files,
         },
     }
+    summary["failure_cards"] = failure_cards
     _write_json(output / "strategy.json", strategy_payload)
     summary["strategy_artifact"] = str(output / "strategy.json")
     _write_json(output / "trajectory.json", summary)

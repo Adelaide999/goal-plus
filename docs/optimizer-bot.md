@@ -111,7 +111,26 @@ python playground optimizer-bot run \
 
 `mutations` 或 `recipe_space` 把“尝试哪种变换”交给 policy。`recipe` 把“如何从当前源码生成这次变换”交给 codegen。两者都不绕过编译、正确性、性能和 replay 门禁。未知的 PyPTO API 仍然需要新的 recipe 实现或外部 generator。
 
+对于重复的 head 工作，可以在一个 recipe 条目中声明版本集合。policy 会展开成多个独立候选，避免只保留一次“全 head 合并”。
+
+```json
+{
+  "recipe_space": [{
+    "name": "qsa-group",
+    "recipe_id": "group_independent_head_work",
+    "strategy_id": "portable:independent-head-grouping",
+    "file": "serving/model.py",
+    "variants": {"parameter": "group_size", "values": [2, 4, 8]},
+    "parameters": {"rows_threshold": 1024}
+  }]
+}
+```
+
+输出的候选名会带有 `-g2`、`-g4`、`-g8` 后缀。`rows_threshold` 和 head 可整除条件由 codegen 写入源代码，阈值以下回退到原始实现。
+
 Bot 输出的候选必须经过编译、数值正确性、性能和独立 replay。选中的完整源代码放在每轮的 `selected/`，最终运行时直接使用这份代码，不需要 LLM。
+
+可以用 `admission` 明确要求这些条件都是晋级硬门禁。策略分数只用于排序尝试顺序，不作为最终验收依据。重复测量可用 `measurement` 固定 warmup、轮数和中位数统计，并用 `metric.max_relative_spread` 拒绝不稳定样本。`heldout_tasks` 会在主任务之后运行留出集合，失败结果写入 `failure_cards`，并在下一次构建 Bot 时作为默认阻断的负面经验。
 
 如果要把候选送上真实 Ascend 卡，任务合同可以增加 `live_npu`。它会在本地门禁通过后，分别对 baseline 和 candidate 执行合同里的设备命令，并比较设备返回的结果。每个指定的 `receipt_steps` 结果必须带有 `executed_on_npu: true` 和匹配的 `hardware`，否则只会记录为失败，不会把 host proxy 当成真卡收益。设备命令需要自己等待 `task-submit` 的终态，并把性能 JSON 写到 `result_file`。
 

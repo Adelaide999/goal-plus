@@ -75,6 +75,49 @@ class OptimizerBotTests(unittest.TestCase):
         self.assertEqual(candidates[0]["action"]["type"], "recipe")
         self.assertEqual(candidates[0]["action"]["recipe_id"], "bounded_visible_width")
 
+    def test_non_nn_policy_expands_grouping_variants(self):
+        policy = train_policy({"kind": "library", "cards": [{
+            "id": "portable-grouping",
+            "kind": "optimization_strategy",
+            "status": "candidate_rule",
+            "recipe": {"recipe_id": "group_independent_head_work"},
+            "portable_lesson": "按 group size 分组",
+        }]})
+        candidates = rank_mutations(policy, {
+            "recipe_space": [{
+                "name": "qsa-group",
+                "strategy_id": "portable-grouping",
+                "recipe_id": "group_independent_head_work",
+                "file": "model.py",
+                "variants": {"parameter": "group_size", "values": [2, 4, 8]},
+                "parameters": {"rows_threshold": 1024},
+            }],
+        })
+        self.assertEqual([item["name"] for item in candidates], ["qsa-group-g2", "qsa-group-g4", "qsa-group-g8"])
+        self.assertEqual(candidates[0]["action"]["parameters"]["rows_threshold"], 1024)
+        self.assertEqual(candidates[0]["action"]["parameters"]["group_size"], 2)
+
+    def test_build_bot_ingests_failure_cards_as_blocked_experience(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        memory = root / "trajectory.json"
+        memory.write_text(json.dumps({
+            "kind": "pypto-hl-round-feedback",
+            "failure_cards": [{
+                "id": "failure:qsa-g2",
+                "candidate": "qsa-g2",
+                "failure_modes": ["correctness:mismatch"],
+                "lesson": "保留回退路径后再重试",
+                "action": {"type": "recipe"},
+            }],
+        }, ensure_ascii=False), encoding="utf-8")
+        result = build_bot([memory], root / "bot")
+        self.assertEqual(result["cards"], 1)
+        library = json.loads((root / "bot" / "strategy-library.json").read_text(encoding="utf-8"))
+        self.assertEqual(library["cards"][0]["kind"], "failure_card")
+        self.assertEqual(library["cards"][0]["status"], "blocked")
+
     def test_build_bot_separates_portable_cards_from_source_specific_fields(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

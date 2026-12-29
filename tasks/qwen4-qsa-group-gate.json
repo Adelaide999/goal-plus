@@ -159,7 +159,20 @@
     "min_gain_pct": 0,
     "correctness_steps": [
       "correctness"
-    ]
+    ],
+    "max_relative_spread": 0.2
+  },
+  "measurement": {
+    "warmup": 1,
+    "rounds": 5,
+    "statistic": "median"
+  },
+  "admission": {
+    "require_compile": true,
+    "compile_steps": ["compile"],
+    "require_correctness": true,
+    "correctness_steps": ["correctness"],
+    "require_independent_replay": true
   },
   "promotion_mode": "artifact_only",
   "phase": "prefill",

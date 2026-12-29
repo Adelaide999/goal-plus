@@ -59,6 +59,7 @@ class PyPTOHeuristicLearningTests(unittest.TestCase):
         self.assertFalse(candidates["slower"]["gate"]["passed"])
         self.assertTrue(candidates["faster"]["gate"]["passed"])
         self.assertTrue(Path(candidates["faster"]["patch"]).is_file())
+        self.assertEqual(trajectory["failure_cards"][0]["candidate"], "slower")
 
     def test_failed_baseline_stops_before_candidate_generation(self):
         temporary, root = self._workspace()
@@ -300,6 +301,110 @@ class PyPTOHeuristicLearningTests(unittest.TestCase):
         candidate = json.loads((output / "trajectory.json").read_text(encoding="utf-8"))["rounds"][0]["candidates"][0]
         self.assertEqual(candidate["action"]["type"], "recipe")
         self.assertIn("VALUE_RESULT = 5", (output / "iteration-01" / "selected" / "kernel_impl.py").read_text(encoding="utf-8"))
+
+    def test_measurement_records_median_variance_and_samples(self):
+        temporary, root = self._workspace()
+        self.addCleanup(temporary.cleanup)
+        output = root.parent / f"run-{root.name}"
+        spec = self._spec(root, output)
+        spec["measurement"] = {"warmup": 1, "rounds": 5, "statistic": "median"}
+        spec["metric"]["max_relative_spread"] = 0
+        summary = run_search(spec, output)
+        self.assertEqual(summary["selected"], "faster")
+        candidate = next(item for item in summary["rounds"][0]["candidates"] if item["name"] == "faster")
+        stats = candidate["steps"][0]["result"]["measurement_statistics"]
+        self.assertEqual(stats["sample_count"], 5)
+        self.assertEqual(stats["median"], 5.0)
+        self.assertEqual(stats["variance"], 0.0)
+        self.assertEqual(candidate["gate"]["worst_regression_pct"], -50.0)
+
+    def test_hard_admission_gate_and_heldout_task_set(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        source = root / "source"
+        heldout = root / "heldout"
+        source.mkdir()
+        heldout.mkdir()
+        for directory in (source, heldout):
+            (directory / "kernel_impl.py").write_text("VALUE = 10\n", encoding="utf-8")
+        py = sys.executable
+        compile_command = [py, "-m", "py_compile", "kernel_impl.py"]
+        result_command = [
+            py, "-c",
+            "import json, pathlib; p=pathlib.Path('evidence/result.json'); p.parent.mkdir(exist_ok=True); v=float(pathlib.Path('kernel_impl.py').read_text().split('=')[1]); json.dump({'passed': True, 'median_us': v}, p.open('w'))",
+        ]
+        checks = [
+            {"name": "compile", "command": compile_command},
+            {"name": "correctness", "command": result_command, "result_file": "evidence/result.json"},
+            {"name": "benchmark", "command": result_command, "result_file": "evidence/result.json"},
+        ]
+        output = root / "run"
+        spec = {
+            "schema_version": 1,
+            "kind": "pypto-operator-tuning",
+            "source_root": str(source),
+            "allowed_files": ["kernel_impl.py"],
+            "baseline": {"steps": checks},
+            "candidate_steps": checks,
+            "replay_steps": checks,
+            "metric": {"step": "benchmark", "path": "median_us", "direction": "lower", "min_gain_pct": 0, "correctness_steps": ["correctness"]},
+            "admission": {"require_compile": True, "require_correctness": True, "require_independent_replay": True, "require_heldout": True},
+            "heldout_tasks": [{
+                "name": "heldout-shape-1",
+                "source_root": str(heldout),
+                "allowed_files": ["kernel_impl.py"],
+                "baseline": {"steps": checks},
+                "candidate_steps": checks,
+                "metric": {"step": "benchmark", "path": "median_us", "direction": "lower", "min_gain_pct": 0, "correctness_steps": ["correctness"]},
+            }],
+            "candidates": [{
+                "name": "candidate",
+                "action": {"type": "source_replace", "file": "kernel_impl.py", "replacements": [{"old": "VALUE = 10", "new": "VALUE = 5"}]},
+            }],
+        }
+        summary = run_search(spec, output)
+        self.assertEqual(summary["selected"], "candidate")
+        round_record = summary["rounds"][0]
+        candidate = round_record["candidates"][0]
+        self.assertTrue(candidate["hard_gate"]["passed"])
+        self.assertTrue(candidate["hard_gate"]["source_compile"])
+        self.assertTrue(candidate["hard_gate"]["numeric_correctness"])
+        self.assertTrue(candidate["hard_gate"]["heldout"])
+        self.assertEqual(candidate["heldout"][0]["name"], "heldout-shape-1")
+
+    def test_group_recipe_emits_requested_size_and_row_threshold(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        source = root / "model.py"
+        source.write_text(
+            "def build(rank_count, heads=8, width=4):\n"
+            "    def inner(rows, live, projection, context, gated):\n"
+            "        for task in pl.spmd(rows * heads, name_hint=\"head_work\"):\n"
+            "            row = task // heads\n"
+            "            head = task % heads\n"
+            "            col = head * width\n"
+            "            if row < live:\n"
+            "                data = pl.cast(context[task : task + 1, :], target_type=pl.FP32)\n"
+            "                start = 2 * col + width\n"
+            "                gate = pl.cast(projection[row : row + 1, start : start + width], target_type=pl.FP32)\n"
+            "                den = pl.add(pl.exp(pl.minimum(pl.neg(gate), 80.0)), 1.0)\n"
+            "                recip = pl.recip(den)\n"
+            "                sigmoid = pl.mul(recip, pl.add(pl.neg(pl.mul(den, recip)), 2.0))\n"
+            "                rounded = sigmoid\n"
+            "                result = pl.cast(pl.mul(data, rounded), target_type=pl.BF16, mode=\"rint\")\n"
+            "            else:\n"
+            "                result = pl.full([1, width], value=0.0, dtype=pl.BF16)\n"
+            "            gated[row : row + 1, col : col + width] = result\n"
+            "    return inner\n",
+            encoding="utf-8",
+        )
+        materialize_recipe(root, {"type": "recipe", "recipe_id": "group_independent_head_work", "file": "model.py", "parameters": {"group_size": 2, "rows_threshold": 1024}}, ["model.py"])
+        generated = source.read_text(encoding="utf-8")
+        self.assertIn("rows > 1024", generated)
+        self.assertIn("[2, width]", generated)
+        self.assertIn("rows * (heads // 2)", generated)
 
     def test_patch_file_cannot_modify_a_file_outside_allowed_files(self):
         temporary, root = self._workspace()

@@ -134,6 +134,31 @@ def _contract_cards(payload: dict[str, Any], source: str) -> list[dict[str, Any]
     return cards
 
 
+def _failure_cards(payload: dict[str, Any], source: str) -> list[dict[str, Any]]:
+    records = payload.get("failure_cards") if isinstance(payload.get("failure_cards"), list) else []
+    cards = []
+    for record in records:
+        if not isinstance(record, dict) or not record.get("id"):
+            continue
+        failures = record.get("failure_modes") if isinstance(record.get("failure_modes"), list) else []
+        cards.append({
+            "id": record["id"],
+            "kind": "failure_card",
+            "status": "blocked",
+            "scope": record.get("scope"),
+            "candidate_name": record.get("candidate"),
+            "portable_lesson": record.get("lesson") or "该候选至少一个硬门禁失败，不能直接复用。",
+            "failure_modes": failures,
+            "action": record.get("action"),
+            "transferable_constraints": {
+                "never_promote_without_all_gates": True,
+                "requires_retest_after_source_change": True,
+            },
+            "source_memory": source,
+        })
+    return cards
+
+
 def _cards_from_memory(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     payload = _read_json(path)
     if not isinstance(payload, dict):
@@ -144,6 +169,7 @@ def _cards_from_memory(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]
         if isinstance(rule, dict) and rule.get("id"):
             cards.append(_rule_card(rule, str(path)))
     cards.extend(_contract_cards(payload, str(path)))
+    cards.extend(_failure_cards(payload, str(path)))
     cards.extend(_guidance_cards(payload.get("human_guidance", {}), str(path)))
     if isinstance(payload.get("records"), list):
         cards.extend(_guidance_cards(payload, str(path)))
@@ -284,6 +310,8 @@ def build_bot(
             "llm_required_during_search": False,
             "external_llm_generator_optional": True,
             "llm_required_at_runtime": False,
+            "hard_gate_required_for_promotion": True,
+            "agent_score_is_screening_only": True,
             "must_compile_before_selection": True,
             "must_run_correctness_before_selection": True,
             "must_run_independent_replay_before_promotion": True,

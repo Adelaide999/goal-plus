@@ -282,6 +282,16 @@ def _group_independent_head_work(parameters: dict[str, Any], source: str) -> tup
 
     parameter = parameters.get("parameter", "group_independent_heads")
     parameter = _identifier(parameter, "parameter")
+    group_size = parameters.get("group_size", parameters.get("heads_per_group", None))
+    if group_size is not None:
+        group_size = _integer(group_size, "group_size")
+        if group_size <= 0:
+            raise PyPTOCodegenFailure("group_size 必须大于 0")
+    rows_threshold = parameters.get("rows_threshold", None)
+    if rows_threshold is not None:
+        rows_threshold = _integer(rows_threshold, "rows_threshold")
+        if rows_threshold < 0:
+            raise PyPTOCodegenFailure("rows_threshold 不能小于 0")
     match = _find_headwise_loop(source)
     source = _add_function_parameter(source, match["function"], f"{parameter}=True")
     match = _find_headwise_loop(source)
@@ -300,14 +310,20 @@ def _group_independent_head_work(parameters: dict[str, Any], source: str) -> tup
     projection = match["projection"]
     output = match["output"]
     live = match["live"]
+    group_size = group_size or heads
+    group_guard = f"{parameter} and {rows} > {rows_threshold} and {heads} % {group_size} == 0" if rows_threshold is not None else f"{parameter} and {heads} % {group_size} == 0"
+    group_count = f"({heads} // {group_size})"
     grouped = "\n".join([
-        f"{base_indent}if {parameter}:",
+        f"{base_indent}if {group_guard}:",
         f"{base_indent}    packed = pl.reshape({projection}, [{rows} * (2 * {heads} + 2), {width}])",
-        f"{base_indent}    for {row} in pl.spmd({rows}, name_hint=\"group_independent_head_work\"):",
+        f"{base_indent}    for group_task in pl.spmd({rows} * {group_count}, name_hint=\"group_independent_head_work\"):",
+        f"{base_indent}        {row} = group_task // {group_count}",
+        f"{base_indent}        group = group_task % {group_count}",
+        f"{base_indent}        head_offset = group * {group_size}",
         f"{base_indent}        if {row} < {live}:",
-        f"{base_indent}            data = pl.cast(pl.load({context}, [{row} * {heads}, 0], [{heads}, {width}]), target_type=pl.{match['data_dtype']})",
-        f"{base_indent}            packed_query_gate = pl.load(packed, [{row} * (2 * {heads} + 2), 0], [2 * {heads}, {width}])",
-        f"{base_indent}            gate_rows = pl.slice(pl.reshape(packed_query_gate, [{heads}, 2 * {width}]), [{heads}, {width}], [0, {width}])",
+        f"{base_indent}            data = pl.cast(pl.load({context}, [{row} * {heads} + head_offset, 0], [{group_size}, {width}]), target_type=pl.{match['data_dtype']})",
+        f"{base_indent}            packed_query_gate = pl.load(packed, [{row} * (2 * {heads} + 2) + head_offset, 0], [2 * {group_size}, {width}])",
+        f"{base_indent}            gate_rows = pl.slice(pl.reshape(packed_query_gate, [{group_size}, 2 * {width}]), [{group_size}, {width}], [0, {width}])",
         f"{base_indent}            gate = pl.cast(gate_rows, target_type=pl.{match['gate_dtype']})",
         f"{base_indent}            den = pl.add(pl.exp(pl.minimum(pl.neg(gate), 80.0)), 1.0)",
         f"{base_indent}            recip = pl.recip(den)",
@@ -315,9 +331,9 @@ def _group_independent_head_work(parameters: dict[str, Any], source: str) -> tup
         f"{base_indent}            rounded = {match['rounded_expr']}",
         f"{base_indent}            grouped = pl.cast(pl.mul(data, rounded), target_type=pl.BF16, mode=\"rint\")",
         f"{base_indent}        else:",
-        f"{base_indent}            grouped = pl.tile.full([{heads}, {width}], value=0.0, dtype=pl.BF16)",
-        f"{base_indent}        result = pl.reshape(grouped, [1, {heads} * {width}])",
-        f"{base_indent}        {output} = pl.store(result, [{row}, 0], {output})",
+        f"{base_indent}            grouped = pl.tile.full([{group_size}, {width}], value=0.0, dtype=pl.BF16)",
+        f"{base_indent}        result = pl.reshape(grouped, [1, {group_size} * {width}])",
+        f"{base_indent}        {output} = pl.store(result, [{row}, head_offset * {width}], {output})",
         f"{base_indent}else:",
         textwrap.indent(original_loop, "    "),
     ])
