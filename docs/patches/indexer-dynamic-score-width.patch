@@ -1,0 +1,98 @@
+diff --git a/models/deepseek_v4_1_flash_a3/decode_indexer.py b/models/deepseek_v4_1_flash_a3/decode_indexer.py
+index ba70e7c..2ca997f 100644
+--- a/models/deepseek_v4_1_flash_a3/decode_indexer.py
++++ b/models/deepseek_v4_1_flash_a3/decode_indexer.py
+@@ -109,6 +109,7 @@ def _index_scores(
+     skip_threshold: pl.Scalar[pl.INT32],
+     gathered_rows: pl.Scalar[pl.INDEX],
+     num_tokens: pl.Scalar[pl.INT32],
++    score_width: pl.Scalar[pl.INDEX],
+     keys_predecoded: pl.constexpr,
+     score_panel: pl.constexpr,
+ ):
+@@ -119,7 +120,7 @@ def _index_scores(
+     workers = pl.tile.get_block_num()
+     key_flat = index_cache
+     scale_flat = index_cache_scale
+-    panels = (width + score_panel - 1) // score_panel
++    panels = (score_width + score_panel - 1) // score_panel
+     pair_table = _index_fp4_pairs()
+     token_begin = pl.cast(0, pl.INDEX)
+     token_step = pl.cast(1, pl.INDEX)
+@@ -134,7 +135,7 @@ def _index_scores(
+         start = (worker + workers - token * panels % workers) % workers
+         if token_partitioned:
+             start = worker // num_tokens
+-        length = pl.max(0, pl.min(width, pl.read(lengths, [token])))
++        length = pl.max(0, pl.min(score_width, pl.read(lengths, [token])))
+         if not keys_predecoded:
+             q_codes = pl.load(q_flat, [token * INDEX_H, 0], [INDEX_H, INDEX_DIM // 2])
+             q_codes_scale = pl.load(qs_flat, [0, token * INDEX_H * 4], [1, INDEX_H * 4])
+@@ -157,7 +158,7 @@ def _index_scores(
+                 if request >= 0 and begin // 128 < table_width:
+                     page = pl.read(block_table, [pl.cast(request, pl.INDEX), begin // 128])
+             negative = pl.reinterpret_view(pl.tile.full([1, score_panel], dtype=pl.INT32, value=-8388608), pl.FP32)
+-            valid_cols = pl.min(score_panel, width - begin)
++            valid_cols = pl.min(score_panel, score_width - begin)
+             if page >= 0:
+                 if gathered_rows > 0:
+                     key_row = token * gathered_rows + begin
+@@ -1030,6 +1031,13 @@ def make_index_scores(skip_short=False, request_workers=32, preprocess_keys=Fals
+     ):
+         width = pl.tensor.dim(output, 1)
+         capacity = pl.tensor.dim(query, 0)
++        score_width = width
++        if skip_short and width > 16384:
++            longest = pl.cast(0, pl.INDEX)
++            for row in pl.range(num_tokens):
++                longest = pl.max(longest, pl.cast(pl.read(lengths, [row]), pl.INDEX))
++            rounded_longest = ((longest + 127) // 128) * 128
++            score_width = pl.max(128, pl.min(width, rounded_longest))
+         # Paged scores derive validity from lengths. Only the pooled call consumes this argument.
+         unused_valid = pl.create_tensor([4, capacity + 1], dtype=pl.INT32)
+         launch_workers = pl.max(1, pl.min(request_workers, pl.system.available_cluster_count()))
+@@ -1067,15 +1075,15 @@ def make_index_scores(skip_short=False, request_workers=32, preprocess_keys=Fals
+                 score_tid = fallback_tid
+             else:
+                 active_tokens = pl.cast(pl.max(num_tokens, 1), pl.INDEX)
+-                decoded_bytes = active_tokens * width * INDEX_DIM * 2
++                decoded_bytes = active_tokens * score_width * INDEX_DIM * 2
+                 if preprocess_keys and width % 128 == 0 and decoded_bytes <= C2A_PREDECODE_MAX_BYTES:
+-                    decoded_keys = pl.create_tensor([active_tokens * width, INDEX_DIM], dtype=pl.BF16)
++                    decoded_keys = pl.create_tensor([active_tokens * score_width, INDEX_DIM], dtype=pl.BF16)
+                     decoded_queries = pl.create_tensor([capacity * INDEX_H, INDEX_DIM], dtype=pl.BF16)
+                     decoded_weights = pl.create_tensor([1, capacity * INDEX_H], dtype=pl.BF16)
+                     decoded_tid = _predecode_index_keys(
+                         query_flat, query_scales_flat, decoded_queries, weights, decoded_weights,
+                         payload_flat, scales_flat, block_table, request_ids, lengths, decoded_keys,
+-                        width, table_width, num_tokens, pl.cast(skip_threshold, pl.INT32), cache_ready, query_ready, weights_ready,
++                        score_width, table_width, num_tokens, pl.cast(skip_threshold, pl.INT32), cache_ready, query_ready, weights_ready,
+                     )
+                     with pl.spmd(
+                         launch_workers, name_hint="idx_score_req", sync_start=True,
+@@ -1085,7 +1093,7 @@ def make_index_scores(skip_short=False, request_workers=32, preprocess_keys=Fals
+                         _index_scores(
+                             decoded_queries, query_scales_flat, decoded_weights, decoded_keys, scales_flat,
+                             block_table, request_ids, lengths, output, unused_valid,
+-                            width, table_width, pl.cast(skip_threshold, pl.INT32), 0, num_tokens, True, 128,
++                            width, table_width, pl.cast(skip_threshold, pl.INT32), 0, num_tokens, score_width, True, 128,
+                         )
+                     score_tid = decoded_score_tid
+                 else:
+@@ -1097,7 +1105,7 @@ def make_index_scores(skip_short=False, request_workers=32, preprocess_keys=Fals
+                         _index_scores(
+                             query_flat, query_scales_flat, weights, payload_flat, scales_flat,
+                             block_table, request_ids, lengths, output, unused_valid,
+-                            width, table_width, pl.cast(skip_threshold, pl.INT32), 0, num_tokens, False, 64,
++                            width, table_width, pl.cast(skip_threshold, pl.INT32), 0, num_tokens, score_width, False, 64,
+                         )
+                     score_tid = fallback_tid
+         return score_tid
+@@ -1238,7 +1246,7 @@ def _make_pool_index_scores(tile_n, panels_per_task, workers):
+             _index_scores(
+                 query_flat, query_scales_flat, weights, payloads, scale_rows_flat,
+                 block_table, request_ids, lengths, output, valid,
+-                width, table_width, pl.cast(0, pl.INT32), gathered_rows, num_tokens, False, 64,
++                width, table_width, pl.cast(0, pl.INT32), gathered_rows, num_tokens, width, False, 64,
+             )
+         return score_tid

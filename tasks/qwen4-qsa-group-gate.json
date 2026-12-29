@@ -1,0 +1,191 @@
+{
+  "schema_version": 1,
+  "kind": "pypto-operator-tuning",
+  "source_root": "../../output/heuristic-learning/qwen4-qsa-group-gate-baseline-source",
+  "allowed_files": [
+    "serving/model.py"
+  ],
+  "memory": "../../output/heuristic-learning/qwen4-pypto-optimizer-bot/strategy-library.json",
+  "iterations": 1,
+  "strategy": {
+    "id": "qwen4_qsa_group_output_gate",
+    "intent": "batch independent output gating across the eight QSA heads while retaining BF16 rounding and output layout",
+    "preconditions": [
+      "Qwen4 QSA projection contains 8 query heads and one gate vector per head",
+      "context is laid out as rows times heads by head width",
+      "the output projection consumes the same row-major gated tensor"
+    ],
+    "portable_transform": "group head-wise gate arithmetic over one token and preserve the original rounding and store contract"
+  },
+  "baseline": {
+    "steps": [
+      {
+        "name": "compile",
+        "command": [
+          "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/swebench-local-39/.venv/Scripts/python.exe",
+          "-m",
+          "py_compile",
+          "serving/model.py",
+          "serving/synchronous.py"
+        ],
+        "timeout_seconds": 60
+      },
+      {
+        "name": "correctness",
+        "command": [
+          "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/swebench-local-39/.venv/Scripts/python.exe",
+          "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/infra-goal-plus-20261124/tools/qwen4_qsa_gate.py",
+          "--source",
+          "serving/model.py",
+          "--mode",
+          "correctness",
+          "--result",
+          "evidence/qwen4-qsa-correctness.json"
+        ],
+        "result_file": "evidence/qwen4-qsa-correctness.json",
+        "timeout_seconds": 60
+      },
+      {
+        "name": "benchmark",
+        "command": [
+          "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/swebench-local-39/.venv/Scripts/python.exe",
+          "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/infra-goal-plus-20261124/tools/qwen4_qsa_gate.py",
+          "--source",
+          "serving/model.py",
+          "--mode",
+          "benchmark",
+          "--result",
+          "evidence/qwen4-qsa-benchmark.json"
+        ],
+        "result_file": "evidence/qwen4-qsa-benchmark.json",
+        "timeout_seconds": 60
+      }
+    ]
+  },
+  "candidate_steps": [
+    {
+      "name": "compile",
+      "command": [
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/swebench-local-39/.venv/Scripts/python.exe",
+        "-m",
+        "py_compile",
+        "serving/model.py",
+        "serving/synchronous.py"
+      ],
+      "timeout_seconds": 60
+    },
+    {
+      "name": "correctness",
+      "command": [
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/swebench-local-39/.venv/Scripts/python.exe",
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/infra-goal-plus-20261124/tools/qwen4_qsa_gate.py",
+        "--source",
+        "serving/model.py",
+        "--mode",
+        "correctness",
+        "--require-group-output-gate",
+        "--result",
+        "evidence/qwen4-qsa-correctness.json"
+      ],
+      "result_file": "evidence/qwen4-qsa-correctness.json",
+      "timeout_seconds": 60
+    },
+    {
+      "name": "benchmark",
+      "command": [
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/swebench-local-39/.venv/Scripts/python.exe",
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/infra-goal-plus-20261124/tools/qwen4_qsa_gate.py",
+        "--source",
+        "serving/model.py",
+        "--mode",
+        "benchmark",
+        "--require-group-output-gate",
+        "--result",
+        "evidence/qwen4-qsa-benchmark.json"
+      ],
+      "result_file": "evidence/qwen4-qsa-benchmark.json",
+      "timeout_seconds": 60
+    }
+  ],
+  "replay_steps": [
+    {
+      "name": "compile",
+      "command": [
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/swebench-local-39/.venv/Scripts/python.exe",
+        "-m",
+        "py_compile",
+        "serving/model.py",
+        "serving/synchronous.py"
+      ],
+      "timeout_seconds": 60
+    },
+    {
+      "name": "correctness",
+      "command": [
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/swebench-local-39/.venv/Scripts/python.exe",
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/infra-goal-plus-20261124/tools/qwen4_qsa_gate.py",
+        "--source",
+        "serving/model.py",
+        "--mode",
+        "correctness",
+        "--require-group-output-gate",
+        "--result",
+        "evidence/qwen4-qsa-correctness.json"
+      ],
+      "result_file": "evidence/qwen4-qsa-correctness.json",
+      "timeout_seconds": 60
+    },
+    {
+      "name": "benchmark",
+      "command": [
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/swebench-local-39/.venv/Scripts/python.exe",
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/infra-goal-plus-20261124/tools/qwen4_qsa_gate.py",
+        "--source",
+        "serving/model.py",
+        "--mode",
+        "benchmark",
+        "--require-group-output-gate",
+        "--result",
+        "evidence/qwen4-qsa-benchmark.json"
+      ],
+      "result_file": "evidence/qwen4-qsa-benchmark.json",
+      "timeout_seconds": 60
+    }
+  ],
+  "metric": {
+    "step": "benchmark",
+    "path": "output_gate_dispatch_tasks",
+    "direction": "lower",
+    "min_gain_pct": 0,
+    "correctness_steps": [
+      "correctness"
+    ]
+  },
+  "promotion_mode": "artifact_only",
+  "phase": "prefill",
+  "target": "qsa",
+  "scope": "qwen4_qsa_prefill",
+  "mutations": [
+    {
+      "name": "qwen4-group-output-gate",
+      "strategy_id": "qwen4:prefill:qsa:group-output-gate",
+      "hypothesis": "把同一 token 的 8 个 QSA head 输出门控合并为一个向量操作",
+      "action": {
+        "type": "source_replace",
+        "file": "serving/model.py",
+        "replacements": [
+          {
+            "old": "                    physical_pages=4096, quantized=False, page_writes=False):",
+            "new": "                    physical_pages=4096, quantized=False, page_writes=False,\n                    group_output_gate=True):",
+            "count": 1
+          },
+          {
+            "old": "        for task in pl.spmd(rows * heads, name_hint=\"qsa_output_gate\"):\n            row = task // heads\n            head = task % heads\n            col = head * width\n            if row < live:\n                data = pl.cast(context[task : task + 1, :], target_type=pl.FP32)\n                start = 2 * col + width\n                gate = pl.cast(projection[row : row + 1, start : start + width], target_type=pl.FP32)\n                den = pl.add(pl.exp(pl.minimum(pl.neg(gate), 80.0)), 1.0)\n                recip = pl.recip(den)\n                sigmoid = pl.mul(recip, pl.add(pl.neg(pl.mul(den, recip)), 2.0))\n                rounded = pl.cast(pl.cast(sigmoid, target_type=pl.BF16, mode=\"rint\"), target_type=pl.FP32)\n                result = pl.cast(pl.mul(data, rounded), target_type=pl.BF16, mode=\"rint\")\n            else:\n                result = pl.full([1, width], value=0.0, dtype=pl.BF16)\n            gated[row : row + 1, col : col + width] = result\n",
+            "new": "        if group_output_gate:\n            packed = pl.reshape(projection, [rows * (2 * heads + 2), width])\n            for row in pl.spmd(rows, name_hint=\"qsa_group_output_gate\"):\n                if row < live:\n                    data = pl.cast(pl.load(context, [row * heads, 0], [heads, width]), target_type=pl.FP32)\n                    packed_query_gate = pl.load(packed, [row * (2 * heads + 2), 0], [2 * heads, width])\n                    gate_rows = pl.slice(pl.reshape(packed_query_gate, [heads, 2 * width]), [heads, width], [0, width])\n                    gate = pl.cast(gate_rows, target_type=pl.FP32)\n                    den = pl.add(pl.exp(pl.minimum(pl.neg(gate), 80.0)), 1.0)\n                    recip = pl.recip(den)\n                    sigmoid = pl.mul(recip, pl.add(pl.neg(pl.mul(den, recip)), 2.0))\n                    rounded = pl.cast(pl.cast(sigmoid, target_type=pl.BF16, mode=\"rint\"), target_type=pl.FP32)\n                    grouped = pl.cast(pl.mul(data, rounded), target_type=pl.BF16, mode=\"rint\")\n                else:\n                    grouped = pl.tile.full([heads, width], value=0.0, dtype=pl.BF16)\n                result = pl.reshape(grouped, [1, q_channels])\n                gated = pl.store(result, [row, 0], gated)\n        else:\n            for task in pl.spmd(rows * heads, name_hint=\"qsa_output_gate\"):\n                row = task // heads\n                head = task % heads\n                col = head * width\n                if row < live:\n                    data = pl.cast(context[task : task + 1, :], target_type=pl.FP32)\n                    start = 2 * col + width\n                    gate = pl.cast(projection[row : row + 1, start : start + width], target_type=pl.FP32)\n                    den = pl.add(pl.exp(pl.minimum(pl.neg(gate), 80.0)), 1.0)\n                    recip = pl.recip(den)\n                    sigmoid = pl.mul(recip, pl.add(pl.neg(pl.mul(den, recip)), 2.0))\n                    rounded = pl.cast(pl.cast(sigmoid, target_type=pl.BF16, mode=\"rint\"), target_type=pl.FP32)\n                    result = pl.cast(pl.mul(data, rounded), target_type=pl.BF16, mode=\"rint\")\n                else:\n                    result = pl.full([1, width], value=0.0, dtype=pl.BF16)\n                gated[row : row + 1, col : col + width] = result\n",
+            "count": 1
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,173 @@
+{
+  "schema_version": 1,
+  "kind": "pypto-operator-tuning",
+  "source_root": "../../.work-ds41-indexer-r254-1204/pypto-serving-deepseek-v4.1-flash-a3",
+  "source_revision": "8fe05b295235e13c862fa2e68b564cf3456751d6",
+  "allowed_files": [
+    "models/deepseek_v4_1_flash_a3/decode_indexer.py"
+  ],
+  "memory": "../../output/heuristic-learning/deepseek-v41-hl-training/deepseek-v41-memory.enriched.json",
+  "iterations": 1,
+  "strategy": {
+    "id": "indexer_dynamic_causal_score_width",
+    "intent": "bound C2A score and FP4 predecode work to the longest visible causal history",
+    "preconditions": [
+      "C2A output width follows logical page-table capacity",
+      "stable_bf16 TopK already uses the longest visible history",
+      "score panels are 64 or 128 key columns and inactive tails are masked"
+    ],
+    "portable_transform": "compute a rounded causal width from request lengths, use it for score panel iteration and predecode scratch, retain the full output arena for downstream ABI compatibility"
+  },
+  "baseline": {
+    "steps": [
+      {
+        "name": "compile",
+        "command": [
+          "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/swebench-local-39/.venv/Scripts/python.exe",
+          "-m",
+          "py_compile",
+          "models/deepseek_v4_1_flash_a3/decode_indexer.py"
+        ],
+        "timeout_seconds": 60
+      },
+      {
+        "name": "correctness",
+        "command": [
+          "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/swebench-local-39/.venv/Scripts/python.exe",
+          "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/infra-goal-plus-20261124/tools/indexer_hl_gate.py",
+          "--source",
+          "models/deepseek_v4_1_flash_a3/decode_indexer.py",
+          "--mode",
+          "correctness",
+          "--result",
+          "evidence/indexer-correctness.json"
+        ],
+        "result_file": "evidence/indexer-correctness.json",
+        "timeout_seconds": 60
+      },
+      {
+        "name": "benchmark",
+        "command": [
+          "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/swebench-local-39/.venv/Scripts/python.exe",
+          "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/infra-goal-plus-20261124/tools/indexer_hl_gate.py",
+          "--source",
+          "models/deepseek_v4_1_flash_a3/decode_indexer.py",
+          "--mode",
+          "benchmark",
+          "--result",
+          "evidence/indexer-benchmark.json"
+        ],
+        "result_file": "evidence/indexer-benchmark.json",
+        "timeout_seconds": 60
+      }
+    ]
+  },
+  "candidate_steps": [
+    {
+      "name": "compile",
+      "command": [
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/swebench-local-39/.venv/Scripts/python.exe",
+        "-m",
+        "py_compile",
+        "models/deepseek_v4_1_flash_a3/decode_indexer.py"
+      ],
+      "timeout_seconds": 60
+    },
+    {
+      "name": "correctness",
+      "command": [
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/swebench-local-39/.venv/Scripts/python.exe",
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/infra-goal-plus-20261124/tools/indexer_hl_gate.py",
+        "--source",
+        "models/deepseek_v4_1_flash_a3/decode_indexer.py",
+        "--mode",
+        "correctness",
+        "--require-dynamic",
+        "--result",
+        "evidence/indexer-correctness.json"
+      ],
+      "result_file": "evidence/indexer-correctness.json",
+      "timeout_seconds": 60
+    },
+    {
+      "name": "benchmark",
+      "command": [
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/swebench-local-39/.venv/Scripts/python.exe",
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/infra-goal-plus-20261124/tools/indexer_hl_gate.py",
+        "--source",
+        "models/deepseek_v4_1_flash_a3/decode_indexer.py",
+        "--mode",
+        "benchmark",
+        "--require-dynamic",
+        "--result",
+        "evidence/indexer-benchmark.json"
+      ],
+      "result_file": "evidence/indexer-benchmark.json",
+      "timeout_seconds": 60
+    }
+  ],
+  "replay_steps": [
+    {
+      "name": "compile",
+      "command": [
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/swebench-local-39/.venv/Scripts/python.exe",
+        "-m",
+        "py_compile",
+        "models/deepseek_v4_1_flash_a3/decode_indexer.py"
+      ],
+      "timeout_seconds": 60
+    },
+    {
+      "name": "correctness",
+      "command": [
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/swebench-local-39/.venv/Scripts/python.exe",
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/infra-goal-plus-20261124/tools/indexer_hl_gate.py",
+        "--source",
+        "models/deepseek_v4_1_flash_a3/decode_indexer.py",
+        "--mode",
+        "correctness",
+        "--require-dynamic",
+        "--result",
+        "evidence/indexer-correctness.json"
+      ],
+      "result_file": "evidence/indexer-correctness.json",
+      "timeout_seconds": 60
+    },
+    {
+      "name": "benchmark",
+      "command": [
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/swebench-local-39/.venv/Scripts/python.exe",
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/infra-goal-plus-20261124/tools/indexer_hl_gate.py",
+        "--source",
+        "models/deepseek_v4_1_flash_a3/decode_indexer.py",
+        "--mode",
+        "benchmark",
+        "--require-dynamic",
+        "--result",
+        "evidence/indexer-benchmark.json"
+      ],
+      "result_file": "evidence/indexer-benchmark.json",
+      "timeout_seconds": 60
+    }
+  ],
+  "metric": {
+    "step": "benchmark",
+    "path": "score_panel_work_units",
+    "direction": "lower",
+    "min_gain_pct": 0,
+    "correctness_steps": ["correctness"]
+  },
+  "candidates": [
+    {
+      "name": "dynamic-score-width",
+      "action": {
+        "type": "patch_file",
+        "patch": "../docs/patches/indexer-dynamic-score-width.patch",
+        "allowed_files": [
+          "models/deepseek_v4_1_flash_a3/decode_indexer.py"
+        ]
+      }
+    }
+  ],
+  "promotion_mode": "artifact_only"
+}

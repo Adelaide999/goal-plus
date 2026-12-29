@@ -1,0 +1,239 @@
+{
+  "schema_version": 1,
+  "kind": "pypto-operator-tuning",
+  "source_root": "../../output/heuristic-learning/indexer-dynamic-score-width-clean-source/pypto-serving-deepseek-v4.1-flash-a3",
+  "source_revision": "8fe05b295235e13c862fa2e68b564cf3456751d6",
+  "allowed_files": [
+    "models/deepseek_v4_1_flash_a3/decode_indexer.py"
+  ],
+  "memory": "../../output/heuristic-learning/deepseek-v41-hl-training/deepseek-v41-memory.enriched.json",
+  "iterations": 1,
+  "strategy": {
+    "id": "indexer_dynamic_causal_score_width",
+    "intent": "bound C2A score and FP4 predecode work to the longest visible causal history",
+    "preconditions": [
+      "C2A output width follows logical page-table capacity",
+      "stable_bf16 TopK already uses the longest visible history",
+      "score panels are 64 or 128 key columns and inactive tails are masked"
+    ],
+    "portable_transform": "compute a rounded causal width from request lengths, use it for score panel iteration and predecode scratch, retain the full output arena for downstream ABI compatibility"
+  },
+  "baseline": {
+    "steps": [
+      {
+        "name": "compile",
+        "command": [
+          "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/swebench-local-39/.venv/Scripts/python.exe",
+          "-c",
+          "from pathlib import Path; p=Path('models/deepseek_v4_1_flash_a3/decode_indexer.py'); compile(p.read_text(), str(p), 'exec')"
+        ],
+        "timeout_seconds": 60
+      },
+      {
+        "name": "correctness",
+        "command": [
+          "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/swebench-local-39/.venv/Scripts/python.exe",
+          "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/infra-goal-plus-20261124/tools/indexer_hl_gate.py",
+          "--source",
+          "models/deepseek_v4_1_flash_a3/decode_indexer.py",
+          "--mode",
+          "correctness",
+          "--result",
+          "evidence/indexer-correctness.json"
+        ],
+        "result_file": "evidence/indexer-correctness.json",
+        "timeout_seconds": 60
+      },
+      {
+        "name": "benchmark",
+        "command": [
+          "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/swebench-local-39/.venv/Scripts/python.exe",
+          "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/infra-goal-plus-20261124/tools/indexer_hl_gate.py",
+          "--source",
+          "models/deepseek_v4_1_flash_a3/decode_indexer.py",
+          "--mode",
+          "benchmark",
+          "--result",
+          "evidence/indexer-benchmark.json"
+        ],
+        "result_file": "evidence/indexer-benchmark.json",
+        "timeout_seconds": 60
+      }
+    ]
+  },
+  "candidate_steps": [
+    {
+      "name": "compile",
+      "command": [
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/swebench-local-39/.venv/Scripts/python.exe",
+        "-c",
+        "from pathlib import Path; p=Path('models/deepseek_v4_1_flash_a3/decode_indexer.py'); compile(p.read_text(), str(p), 'exec')"
+      ],
+      "timeout_seconds": 60
+    },
+    {
+      "name": "correctness",
+      "command": [
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/swebench-local-39/.venv/Scripts/python.exe",
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/infra-goal-plus-20261124/tools/indexer_hl_gate.py",
+        "--source",
+        "models/deepseek_v4_1_flash_a3/decode_indexer.py",
+        "--mode",
+        "correctness",
+        "--require-dynamic",
+        "--result",
+        "evidence/indexer-correctness.json"
+      ],
+      "result_file": "evidence/indexer-correctness.json",
+      "timeout_seconds": 60
+    },
+    {
+      "name": "benchmark",
+      "command": [
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/swebench-local-39/.venv/Scripts/python.exe",
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/infra-goal-plus-20261124/tools/indexer_hl_gate.py",
+        "--source",
+        "models/deepseek_v4_1_flash_a3/decode_indexer.py",
+        "--mode",
+        "benchmark",
+        "--require-dynamic",
+        "--result",
+        "evidence/indexer-benchmark.json"
+      ],
+      "result_file": "evidence/indexer-benchmark.json",
+      "timeout_seconds": 60
+    }
+  ],
+  "replay_steps": [
+    {
+      "name": "compile",
+      "command": [
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/swebench-local-39/.venv/Scripts/python.exe",
+        "-c",
+        "from pathlib import Path; p=Path('models/deepseek_v4_1_flash_a3/decode_indexer.py'); compile(p.read_text(), str(p), 'exec')"
+      ],
+      "timeout_seconds": 60
+    },
+    {
+      "name": "correctness",
+      "command": [
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/swebench-local-39/.venv/Scripts/python.exe",
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/infra-goal-plus-20261124/tools/indexer_hl_gate.py",
+        "--source",
+        "models/deepseek_v4_1_flash_a3/decode_indexer.py",
+        "--mode",
+        "correctness",
+        "--require-dynamic",
+        "--result",
+        "evidence/indexer-correctness.json"
+      ],
+      "result_file": "evidence/indexer-correctness.json",
+      "timeout_seconds": 60
+    },
+    {
+      "name": "benchmark",
+      "command": [
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/swebench-local-39/.venv/Scripts/python.exe",
+        "C:/Users/A/Codex-Migration/Codex-Conversations-20261024/infra-goal-plus-20261124/tools/indexer_hl_gate.py",
+        "--source",
+        "models/deepseek_v4_1_flash_a3/decode_indexer.py",
+        "--mode",
+        "benchmark",
+        "--require-dynamic",
+        "--result",
+        "evidence/indexer-benchmark.json"
+      ],
+      "result_file": "evidence/indexer-benchmark.json",
+      "timeout_seconds": 60
+    }
+  ],
+  "metric": {
+    "step": "benchmark",
+    "path": "score_panel_work_units",
+    "direction": "lower",
+    "min_gain_pct": 0,
+    "correctness_steps": [
+      "correctness"
+    ]
+  },
+  "promotion_mode": "artifact_only",
+  "phase": "decode",
+  "target": "indexer_dynamic_score_width",
+  "mutations": [
+    {
+      "name": "dynamic-score-width",
+      "strategy_id": "deepseek-history-indexer-whole:indexer_whole_model:effective_length_pruning_whole_model",
+      "hypothesis": "根据最长可见历史限制 score panel 和 predecode 工作量",
+      "action": {
+        "type": "recipe",
+        "recipe_id": "bounded_visible_width",
+        "file": "models/deepseek_v4_1_flash_a3/decode_indexer.py",
+        "parameters": {
+          "anchor": "        width = pl.tensor.dim(output, 1)\n        capacity = pl.tensor.dim(query, 0)",
+          "width_var": "width",
+          "lengths_var": "lengths",
+          "token_count_var": "num_tokens",
+          "guard_var": "skip_short",
+          "derived_var": "score_width",
+          "threshold": 16384,
+          "rounding": 128,
+          "minimum": 128,
+          "rewrites": [
+            {
+              "old": "    num_tokens: pl.Scalar[pl.INT32],\n    keys_predecoded: pl.constexpr,",
+              "new": "    num_tokens: pl.Scalar[pl.INT32],\n    score_width: pl.Scalar[pl.INDEX],\n    keys_predecoded: pl.constexpr,",
+              "count": 1
+            },
+            {
+              "old": "    panels = (width + score_panel - 1) // score_panel",
+              "new": "    panels = (score_width + score_panel - 1) // score_panel",
+              "count": 1
+            },
+            {
+              "old": "        length = pl.max(0, pl.min(width, pl.read(lengths, [token])))",
+              "new": "        length = pl.max(0, pl.min(score_width, pl.read(lengths, [token])))",
+              "count": 1,
+              "scope_start": "def _index_scores(",
+              "scope_end": "def _predecode_index_keys("
+            },
+            {
+              "old": "            valid_cols = pl.min(score_panel, width - begin)",
+              "new": "            valid_cols = pl.min(score_panel, score_width - begin)",
+              "count": 1
+            },
+            {
+              "old": "                decoded_bytes = active_tokens * width * INDEX_DIM * 2",
+              "new": "                decoded_bytes = active_tokens * score_width * INDEX_DIM * 2",
+              "count": 1
+            },
+            {
+              "old": "                    decoded_keys = pl.create_tensor([active_tokens * width, INDEX_DIM], dtype=pl.BF16)",
+              "new": "                    decoded_keys = pl.create_tensor([active_tokens * score_width, INDEX_DIM], dtype=pl.BF16)",
+              "count": 1
+            },
+            {
+              "old": "                        width, table_width, num_tokens, pl.cast(skip_threshold, pl.INT32), cache_ready, query_ready, weights_ready,",
+              "new": "                        score_width, table_width, num_tokens, pl.cast(skip_threshold, pl.INT32), cache_ready, query_ready, weights_ready,",
+              "count": 1
+            },
+            {
+              "old": "                            width, table_width, pl.cast(skip_threshold, pl.INT32), 0, num_tokens, True, 128,",
+              "new": "                            width, table_width, pl.cast(skip_threshold, pl.INT32), 0, num_tokens, score_width, True, 128,",
+              "count": 1
+            },
+            {
+              "old": "                            width, table_width, pl.cast(skip_threshold, pl.INT32), 0, num_tokens, False, 64,",
+              "new": "                            width, table_width, pl.cast(skip_threshold, pl.INT32), 0, num_tokens, score_width, False, 64,",
+              "count": 1
+            },
+            {
+              "old": "                width, table_width, pl.cast(0, pl.INT32), gathered_rows, num_tokens, False, 64,",
+              "new": "                width, table_width, pl.cast(0, pl.INT32), gathered_rows, num_tokens, width, False, 64,",
+              "count": 1
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
